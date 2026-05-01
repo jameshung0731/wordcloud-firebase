@@ -1,0 +1,276 @@
+<!DOCTYPE html>
+<html lang="zh-TW">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>即時文字雲</title>
+  <script src="https://cdn.jsdelivr.net/npm/wordcloud@1.2.2/src/wordcloud2.js"></script>
+  <script src="https://www.gstatic.com/firebasejs/10.12.0/firebase-app-compat.js"></script>
+  <script src="https://www.gstatic.com/firebasejs/10.12.0/firebase-firestore-compat.js"></script>
+  <style>
+    * { box-sizing: border-box; margin: 0; padding: 0; }
+
+    body {
+      font-family: 'Segoe UI', 'Noto Sans TC', sans-serif;
+      background: #0f172a;
+      color: #f1f5f9;
+      min-height: 100vh;
+      display: flex;
+      flex-direction: column;
+      align-items: center;
+    }
+
+    header {
+      width: 100%;
+      padding: 20px 24px 12px;
+      text-align: center;
+      background: linear-gradient(135deg, #1e3a5f, #0f172a);
+      border-bottom: 1px solid #1e40af44;
+    }
+
+    header h1 {
+      font-size: 1.8rem;
+      letter-spacing: 2px;
+      color: #93c5fd;
+    }
+
+    header p {
+      font-size: 0.9rem;
+      color: #64748b;
+      margin-top: 4px;
+    }
+
+    .input-area {
+      display: flex;
+      gap: 10px;
+      padding: 16px 20px;
+      width: 100%;
+      max-width: 600px;
+      margin-top: 12px;
+    }
+
+    input[type="text"] {
+      flex: 1;
+      padding: 12px 16px;
+      border-radius: 12px;
+      border: 2px solid #334155;
+      background: #1e293b;
+      color: #f1f5f9;
+      font-size: 1rem;
+      outline: none;
+      transition: border-color 0.2s;
+    }
+
+    input[type="text"]:focus {
+      border-color: #3b82f6;
+    }
+
+    button {
+      padding: 12px 24px;
+      border-radius: 12px;
+      border: none;
+      background: #3b82f6;
+      color: white;
+      font-size: 1rem;
+      font-weight: bold;
+      cursor: pointer;
+      transition: background 0.2s, transform 0.1s;
+    }
+
+    button:hover { background: #2563eb; }
+    button:active { transform: scale(0.97); }
+
+    #status {
+      font-size: 0.82rem;
+      color: #64748b;
+      margin-bottom: 4px;
+      height: 18px;
+    }
+
+    #cloud-wrap {
+      width: 95vw;
+      max-width: 960px;
+      height: 58vh;
+      background: #0f172a;
+      border-radius: 20px;
+      border: 1px solid #1e293b;
+      overflow: hidden;
+      position: relative;
+    }
+
+    canvas {
+      width: 100% !important;
+      height: 100% !important;
+    }
+
+    #count {
+      font-size: 0.78rem;
+      color: #475569;
+      margin-top: 8px;
+      margin-bottom: 4px;
+    }
+
+    .toast {
+      position: fixed;
+      bottom: 24px;
+      left: 50%;
+      transform: translateX(-50%) translateY(60px);
+      background: #22c55e;
+      color: white;
+      padding: 10px 22px;
+      border-radius: 999px;
+      font-size: 0.9rem;
+      font-weight: bold;
+      opacity: 0;
+      transition: opacity 0.3s, transform 0.3s;
+      pointer-events: none;
+      z-index: 100;
+    }
+    .toast.show {
+      opacity: 1;
+      transform: translateX(-50%) translateY(0);
+    }
+  </style>
+</head>
+<body>
+
+<header>
+  <h1>☁️ 即時文字雲</h1>
+  <p>輸入你的關鍵字，馬上出現在雲裡！</p>
+</header>
+
+<div class="input-area">
+  <input type="text" id="wordInput" placeholder="輸入關鍵字…" maxlength="20" autocomplete="off" />
+  <button onclick="submitWord()">送出</button>
+</div>
+
+<div id="status">連線中…</div>
+<div id="cloud-wrap">
+  <canvas id="canvas"></canvas>
+</div>
+<div id="count"></div>
+
+<div class="toast" id="toast"></div>
+
+<script>
+  // Firebase 設定
+  const firebaseConfig = {
+    apiKey: "AIzaSyA1UvlKD13YL2hGNE9GSQ2oKghkKXefX60",
+    authDomain: "test-20260501-3ffbd.firebaseapp.com",
+    projectId: "test-20260501-3ffbd",
+    storageBucket: "test-20260501-3ffbd.firebasestorage.app",
+    messagingSenderId: "411947775293",
+    appId: "1:411947775293:web:c4b2cf2fec1d6ca34fc154"
+  };
+
+  firebase.initializeApp(firebaseConfig);
+  const db = firebase.firestore();
+  const col = db.collection('wordcloud_words');
+
+  // 送出關鍵字
+  async function submitWord() {
+    const input = document.getElementById('wordInput');
+    const word = input.value.trim();
+    if (!word) return;
+
+    input.value = '';
+    input.focus();
+
+    try {
+      await col.add({ word, ts: firebase.firestore.FieldValue.serverTimestamp() });
+      showToast('✅ 送出成功：' + word);
+    } catch (e) {
+      showToast('❌ 送出失敗，請稍後再試');
+      console.error(e);
+    }
+  }
+
+  // Enter 鍵送出
+  document.getElementById('wordInput').addEventListener('keydown', e => {
+    if (e.key === 'Enter') submitWord();
+  });
+
+  // 即時監聽 & 畫文字雲
+  let renderTimer = null;
+
+  col.onSnapshot(snapshot => {
+    document.getElementById('status').textContent = '🟢 已連線（即時同步）';
+
+    // 統計詞頻
+    const freq = {};
+    snapshot.forEach(doc => {
+      const w = (doc.data().word || '').trim();
+      if (w) freq[w] = (freq[w] || 0) + 1;
+    });
+
+    const total = snapshot.size;
+    document.getElementById('count').textContent =
+      total === 0 ? '' : `共 ${total} 筆關鍵字`;
+
+    // 轉成 wordcloud2 格式，依頻率排序
+    const list = Object.entries(freq)
+      .sort((a, b) => b[1] - a[1])
+      .map(([word, count]) => [word, Math.max(14, count * 18)]);
+
+    // 避免連續快速更新閃爍
+    clearTimeout(renderTimer);
+    renderTimer = setTimeout(() => renderCloud(list), 300);
+  }, err => {
+    document.getElementById('status').textContent = '🔴 連線失敗：' + err.message;
+  });
+
+  function renderCloud(list) {
+    const wrap = document.getElementById('cloud-wrap');
+    const canvas = document.getElementById('canvas');
+    canvas.width  = wrap.clientWidth;
+    canvas.height = wrap.clientHeight;
+
+    if (list.length === 0) {
+      const ctx = canvas.getContext('2d');
+      ctx.clearRect(0, 0, canvas.width, canvas.height);
+      ctx.fillStyle = '#334155';
+      ctx.font = '18px sans-serif';
+      ctx.textAlign = 'center';
+      ctx.fillText('等待第一個關鍵字…', canvas.width / 2, canvas.height / 2);
+      return;
+    }
+
+    WordCloud(canvas, {
+      list,
+      gridSize: Math.round(8 * canvas.width / 600),
+      weightFactor: 1,
+      fontFamily: 'Noto Sans TC, Segoe UI, sans-serif',
+      color: () => `hsl(${Math.random()*60+200},80%,65%)`,
+      rotateRatio: 0.3,
+      rotationSteps: 2,
+      backgroundColor: '#0f172a',
+      drawOutOfBound: false,
+      shrinkToFit: true,
+    });
+  }
+
+  // Toast 提示
+  function showToast(msg) {
+    const t = document.getElementById('toast');
+    t.textContent = msg;
+    t.classList.add('show');
+    setTimeout(() => t.classList.remove('show'), 2200);
+  }
+
+  // 視窗縮放重繪
+  window.addEventListener('resize', () => {
+    col.get().then(snap => {
+      const freq = {};
+      snap.forEach(doc => {
+        const w = (doc.data().word || '').trim();
+        if (w) freq[w] = (freq[w] || 0) + 1;
+      });
+      const list = Object.entries(freq)
+        .sort((a, b) => b[1] - a[1])
+        .map(([word, count]) => [word, Math.max(14, count * 18)]);
+      renderCloud(list);
+    });
+  });
+</script>
+</body>
+</html>
